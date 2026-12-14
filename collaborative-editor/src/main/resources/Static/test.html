@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Collaborative Editor Test</title>
+
+    <script src="https://cdn.jsdelivr.net/npm/sockjs-client@1/dist/sockjs.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/stomp.js/2.3.3/stomp.min.js"></script>
+</head>
+
+<body>
+
+<h2>Collaborative Editor Test</h2>
+
+<p id="status">Connecting...</p>
+
+<label>User ID:</label>
+<input id="userId" value="user1">
+
+<br><br>
+
+<label>Sharing Code:</label>
+<input id="sharingCode" type="password">
+
+<button onclick="joinDocument()">Join</button>
+
+<br><br>
+
+<label>Document name:</label>
+<input id="name" maxlength="150">
+<button id="create" onclick="file('create')">Create</button>
+<button onclick="file('list')">List accessible</button>
+<button id="open" disabled onclick="file('open')">Open joined document</button>
+<fieldset id="editor" disabled>
+    <legend>Editor actions</legend>
+    <button onclick="file('codes')">Show codes</button>
+    <button onclick="file('rename')">Rename using name above</button>
+    <button onclick="file('save')">Save server state</button>
+    <button onclick="if (confirm('Delete this document permanently?')) file('delete')">Delete</button>
+</fieldset>
+<pre id="files"></pre>
+<pre id="codes"></pre>
+<p id="errors" role="alert"></p>
+
+<h3>Temporary test messages (never saved)</h3>
+<label>Message:</label>
+<input id="message" disabled
+       onkeyup="sendCursor()" onclick="sendCursor()" oninput="sendCursor()">
+
+<button id="sendButton" onclick="sendMessage()" disabled>
+    Send
+</button>
+
+<p id="output"></p>
+
+<h3>Active Users</h3>
+<ul id="users"></ul>
+
+<h3>Cursor Updates</h3>
+<p id="cursor"></p>
+
+<script>
+
+    const socket = new SockJS('/ws');
+    const stompClient = Stomp.over(socket);
+
+    stompClient.debug = null;
+    const field = id => document.getElementById(id);
+
+    function file(action) {
+        if (!stompClient.connected) {
+            field("errors").textContent = "Connect first";
+            return;
+        }
+        field("errors").textContent = "";
+        const request = {action};
+        if (currentDocument) request.documentId = currentDocument;
+        if (action === "create" || action === "rename") request.name = field("name").value;
+        stompClient.send('/app/files', {'content-type': 'application/json'}, JSON.stringify(request));
+    }
+
+    function closed(reason) {
+        currentDocument = null;
+        currentRole = null;
+        for (const id of ["open", "editor", "message", "sendButton", "create"]) {
+            field(id).disabled = true;
+        }
+        for (const id of ["users", "files", "codes", "cursor", "output"]) {
+            field(id).textContent = "";
+        }
+        field("status").textContent = reason + ". Reload for a new connection.";
+    }
+
+    let currentDocument = null;
+    let currentRole = null;
+
+    stompClient.connect({}, function () {
+
+        document.getElementById("status").textContent =
+            "Connected";
+
+        stompClient.subscribe('/user/queue/errors', message => {
+            field("errors").textContent = JSON.parse(message.body).message;
+        });
+
+        stompClient.subscribe('/user/queue/files', message => {
+            const response = JSON.parse(message.body);
+            if (response.codes) {
+                field("codes").textContent = JSON.stringify(response.codes, null, 2);
+                if (response.action === "create") {
+                    field("sharingCode").value = response.codes.editorCode;
+                    field("status").textContent = "Save both codes privately, then click Join.";
+                }
+                delete response.codes;
+            }
+            field("files").textContent = JSON.stringify(response, null, 2);
+            if (response.document) field("name").value = response.document.name;
+            if (response.action === "rename" || response.action === "save") file("open");
+        });
+
+        stompClient.subscribe('/user/queue/join', function (message) {
+
+            const response = JSON.parse(message.body);
+
+            if (response.status !== "SUCCESS") {
+
+                document.getElementById("status").textContent =
+                    response.message;
+
+                return;
+            }
+
+            currentDocument = response.documentId;
+            currentRole = response.role;
+
+            document.getElementById("status").textContent =
+                "Joined document " + currentDocument +
+                " as " + currentRole;
+
+            stompClient.subscribe(
+                '/topic/document/' + currentDocument + '/edit',
+                function (message) {
+
+                    const data = JSON.parse(message.body);
+
+                    document.getElementById("output").textContent =
+                        data.userId + ": " + data.text;
+                }
+            );
+
+            stompClient.subscribe(
+                '/topic/document/' + currentDocument + '/users',
+                function (message) {
+                    const users = document.getElementById("users");
+                    users.replaceChildren();
+
+                    for (const user of JSON.parse(message.body)) {
+                        const item = document.createElement("li");
+                        item.textContent = user;
+                        users.appendChild(item);
+                    }
+                }
+            );
+
+            stompClient.subscribe(
+                '/topic/document/' + currentDocument + '/cursor',
+                function (message) {
+                    const cursor = JSON.parse(message.body);
+                    document.getElementById("cursor").textContent =
+                        cursor.userId + " at position " + cursor.position;
+                }
+            );
+
+            stompClient.send('/app/document/' + currentDocument + '/users', {}, '');
+
+            stompClient.subscribe('/topic/document/' + currentDocument + '/deleted',
+                () => closed("Document deleted"));
+            stompClient.subscribe('/topic/document/' + currentDocument + '/operation',
+                () => file("state"));
+            field("sharingCode").value = "";
+            field("codes").textContent = "";
+            field("create").disabled = true;
+            field("open").disabled = false;
+            field("editor").disabled = currentRole !== "EDITOR";
+            file("open");
+
+            const isEditor = currentRole === "EDITOR";
+
+            document.getElementById("message").disabled =
+                !isEditor;
+
+            document.getElementById("sendButton").disabled =
+                !isEditor;
+        });
+    }, () => closed("Disconnected"));
+
+    function joinDocument() {
+
+        if (!stompClient.connected) {
+            return;
+        }
+
+        if (currentDocument !== null) {
+            document.getElementById("status").textContent =
+                "Already joined. Reconnect first.";
+            return;
+        }
+
+        const code =
+            document.getElementById("sharingCode").value.trim();
+
+        const userId = document.getElementById("userId").value.trim();
+
+        stompClient.send(
+            '/app/join',
+            {'content-type': 'application/json'},
+            JSON.stringify({code, userId})
+        );
+    }
+
+    function sendCursor() {
+
+        if (!stompClient.connected ||
+            currentDocument === null ||
+            currentRole !== "EDITOR") {
+            return;
+        }
+
+        const position = document.getElementById("message").selectionStart;
+
+        stompClient.send(
+            '/app/document/' + currentDocument + '/cursor',
+            {'content-type': 'application/json'},
+            JSON.stringify({position})
+        );
+    }
+
+    function sendMessage() {
+
+        if (!stompClient.connected ||
+            currentDocument === null ||
+            currentRole !== "EDITOR") {
+
+            return;
+        }
+
+        const message = {
+
+            text: document.getElementById("message").value
+        };
+
+        stompClient.send(
+            '/app/document/' + currentDocument + '/edit',
+            {'content-type': 'application/json'},
+            JSON.stringify(message)
+        );
+    }
+
+</script>
+
+</body>
+</html>

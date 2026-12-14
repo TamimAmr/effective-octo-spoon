@@ -1,0 +1,48 @@
+package com.apt.network;
+
+import com.apt.session.SessionManager;
+
+import org.springframework.context.annotation.Configuration;
+import org.springframework.messaging.simp.config.ChannelRegistration;
+import org.springframework.messaging.simp.config.MessageBrokerRegistry;
+import org.springframework.web.socket.config.annotation.EnableWebSocketMessageBroker;
+import org.springframework.web.socket.config.annotation.StompEndpointRegistry;
+import org.springframework.web.socket.config.annotation.WebSocketMessageBrokerConfigurer;
+
+@Configuration
+@EnableWebSocketMessageBroker
+public class WebSocketConfig
+        implements WebSocketMessageBrokerConfigurer {
+
+    private final SessionManager sessionManager;
+
+    public WebSocketConfig(SessionManager sessionManager) {
+        this.sessionManager = sessionManager;
+    }
+
+    @Override
+    public void configureMessageBroker(MessageBrokerRegistry config) {
+
+        config.setPreservePublishOrder(true);
+        config.enableSimpleBroker("/topic", "/queue");
+
+        config.setApplicationDestinationPrefixes("/app");
+    }
+
+    @Override
+    public void registerStompEndpoints(
+            StompEndpointRegistry registry) {
+
+        registry.setPreserveReceiveOrder(true);
+        registry.addEndpoint("/ws").withSockJS();
+    }
+
+    @Override
+    public void configureClientInboundChannel(
+            ChannelRegistration registration) {
+
+        registration.interceptors(
+                new WebSocketInterceptor(sessionManager)
+        );
+    }
+}
